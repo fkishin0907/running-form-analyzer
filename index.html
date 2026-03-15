@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>走るフォーム骨格認識 Pro</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        .video-container {
+            position: relative;
+            width: 100%;
+            max-width: 800px;
+            margin: 0 auto;
+            aspect-ratio: 4/3;
+            background-color: #f8fafc;
+            border-radius: 0.75rem;
+            overflow: hidden;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+            border: 2px solid #e2e8f0;
+        }
+        
+        #canvasWrapper {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden; 
+            background-color: #ffffff;
+        }
+
+        /* 【最重要修正】 iOSの強制全画面化を完全に防ぐためのCSSハック
+           動画要素を画面のはるか外（-9999px）に配置し、サイズを1pxにします。
+           display: none を使うと処理自体が止まるため、この方法で存在させたまま隠します。
+        */
+        video#sourceVideo {
+            position: fixed;
+            top: -9999px;
+            left: -9999px;
+            width: 1px;
+            height: 1px;
+            opacity: 0.1; 
+            pointer-events: none; /* タップを絶対に無効化 */
+            z-index: -9999;
+        }
+
+        canvas {
+            position: relative;
+            z-index: 10;
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            background-color: #ffffff;
+            transform-origin: center center;
+            transition: transform 0.1s ease-out;
+        }
+        
+        .loader {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #3b82f6;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        input[type=range] {
+            accent-color: #2563eb;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen text-gray-800 font-sans flex flex-col pb-20">
+
+    <!-- ＝＝＝ エクスポート完了モーダル ＝＝＝ -->
+    <div id="saveModal" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 hidden p-4">
+        <div class="bg-white rounded-xl p-6 w-full max-w-md flex flex-col gap-4">
+            <h3 class="text-xl font-bold text-center flex items-center justify-center gap-2">
+                <i data-lucide="check-circle" class="text-green-500 w-6 h-6"></i> 完成しました！
+            </h3>
+            <p class="text-sm text-gray-600 text-center">下のボタンから「ビデオを保存」を選ぶか、<br>動画を長押しして「写真に追加」してください。</p>
+            <video id="finalVideo" controls playsinline class="w-full rounded bg-black aspect-[4/3] object-contain"></video>
+            <div class="flex gap-2 mt-2">
+                <button id="shareBtn" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg flex items-center justify-center gap-2 shadow transition">
+                    <i data-lucide="share" class="w-5 h-5"></i> 共有 / 保存
+                </button>
+                <button id="closeSaveModalBtn" class="flex-1 bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold py-3 rounded-lg shadow transition">
+                    閉じる
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <header class="bg-blue-600 text-white p-4 shadow-md sticky top-0 z-50">
+        <div class="container mx-auto flex items-center justify-between">
+            <h1 class="text-xl font-bold flex items-center gap-2">
+                <i data-lucide="activity"></i>
+                ランニングフォーム解析 Pro
+            </h1>
+        </div>
+    </header>
+
+    <main class="flex-grow container mx-auto p-4 flex flex-col items-center">
+        
+        <div class="flex gap-2 mb-6 w-full max-w-3xl bg-gray-200 p-1 rounded-lg">
+            <button id="tabCamera" class="flex-1 py-2 font-bold rounded-md bg-white text-blue-600 shadow-sm transition">
+                カメラで撮影
+            </button>
+            <button id="tabFile" class="flex-1 py-2 font-bold rounded-md text-gray-500 hover:text-gray-700 transition">
+                動画ファイルを解析
+            </button>
+        </div>
+
+        <div class="video-container relative mb-6">
+            <div id="loadingOverlay" class="absolute inset-0 z-20 flex flex-col items-center justify-center text-gray-700 bg-white/90">
+                <div class="loader mb-3"></div>
+                <p id="loadingText" class="font-bold">AIモデルを初期化中...</p>
+            </div>
+
+            <div id="exportOverlay" class="absolute inset-0 z-30 flex flex-col items-center justify-center text-white bg-black/80 hidden">
+                <i data-lucide="download-cloud" class="w-10 h-10 mb-3 animate-bounce"></i>
+                <p class="font-bold text-lg">合成動画を作成中...</p>
+                <p id="exportProgressText" class="text-3xl font-bold text-blue-400 mt-2 font-mono">0%</p>
+                <p class="text-sm text-gray-300 mt-2 text-center">画面を閉じずにお待ちください。<br>※完了まで数十秒かかる場合があります。</p>
+            </div>
+            
+            <div id="recIndicator" class="hidden absolute top-4 right-4 bg-red-600 text-white text-xs font-bold px-3 py-1 rounded-full animate-pulse flex items-center gap-1 shadow-md z-20">
+                <div class="w-2 h-2 bg-white rounded-full"></div>
+                生映像を録画中
+            </div>
+
+            <div id="canvasWrapper">
+                <!-- playsinline と muted をHTMLタグに直接記述し、インライン再生を強制 -->
+                <video id="sourceVideo" playsinline webkit-playsinline autoplay muted crossorigin="anonymous"></video>
+                <canvas id="displayCanvas"></canvas>
+            </div>
+        </div>
+
+        <!-- ＝＝＝ パネル1: カメラ操作 ＝＝＝ -->
+        <div id="panelCamera" class="w-full max-w-3xl flex flex-col gap-4">
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-200 flex flex-wrap gap-4 items-center justify-between">
+                <div class="flex-1 min-w-[150px]">
+                    <label class="text-xs font-bold text-gray-500 mb-1 block">フレームレート (FPS)</label>
+                    <select id="fpsSelect" class="w-full border-gray-300 rounded-md shadow-sm p-2 text-sm bg-gray-50">
+                        <option value="30">30 fps (標準)</option>
+                        <option value="60">60 fps (滑らか)</option>
+                        <option value="15">15 fps (負荷軽減)</option>
+                    </select>
+                </div>
+                <div class="flex-1 min-w-[150px]">
+                    <label class="text-xs font-bold text-gray-500 mb-1 flex justify-between">
+                        <span>レンズ倍率 (ズーム)</span>
+                        <span id="zoomValueText" class="text-blue-600">1.0x</span>
+                    </label>
+                    <input type="range" id="zoomSlider" min="1" max="3" step="0.1" value="1" class="w-full h-2 bg-gray-200 rounded-lg">
+                </div>
+                <div>
+                    <button id="switchCameraBtn" class="bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold py-2 px-4 rounded-lg shadow-sm transition flex items-center gap-2 h-full">
+                        <i data-lucide="switch-camera" class="w-4 h-4"></i> 切替
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex justify-center gap-4 mt-2">
+                <button id="startCameraBtn" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-full shadow-lg transition transform hover:scale-105 flex items-center gap-2">
+                    <i data-lucide="video" class="w-5 h-5"></i> カメラを起動
+                </button>
+                <button id="startRecBtn" class="hidden bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-8 rounded-full shadow-lg transition transform hover:scale-105 flex items-center gap-2">
+                    <i data-lucide="circle-dot" class="w-5 h-5"></i> 撮影を開始
+                </button>
+                <button id="stopRecBtn" class="hidden bg-gray-900 hover:bg-black text-white font-bold py-3 px-8 rounded-full shadow-lg transition transform hover:scale-105 flex items-center gap-2 animate-pulse">
+                    <i data-lucide="square" class="w-5 h-5 text-red-500"></i> 撮影を終了して解析へ
+                </button>
+            </div>
+            <p class="text-center text-xs text-gray-400 mt-2">※撮影後に解析プレビュー画面に移動し、透明度などを調整できます。</p>
+        </div>
+
+        <!-- ＝＝＝ パネル2: ファイル読み込み ＝＝＝ -->
+        <div id="panelFile" class="w-full max-w-3xl hidden">
+            <div class="bg-white p-8 rounded-xl shadow-sm border-2 border-dashed border-gray-300 flex flex-col items-center justify-center text-center">
+                <i data-lucide="upload-cloud" class="w-12 h-12 text-blue-500 mb-4"></i>
+                <h3 class="font-bold text-gray-700 mb-2">動画ファイルを選択してください</h3>
+                <p class="text-sm text-gray-500 mb-6">カメラロールや保存された動画から解析を行います。</p>
+                <input type="file" id="videoFileInput" accept="video/*" class="hidden">
+                <button onclick="document.getElementById('videoFileInput').click()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-full shadow-lg transition transform hover:scale-105">
+                    ファイルを選ぶ
+                </button>
+            </div>
+        </div>
+
+        <!-- ＝＝＝ パネル3: プレビュー＆解析設定 ＝＝＝ -->
+        <div id="panelPreview" class="w-full max-w-3xl hidden flex flex-col gap-4">
+            <div class="bg-green-50 border border-green-200 p-4 rounded-xl mb-2 flex items-center gap-3 text-green-800">
+                <i data-lucide="check-circle" class="w-6 h-6 flex-shrink-0"></i>
+                <div>
+                    <h3 class="font-bold">動画の準備が完了しました</h3>
+                    <p class="text-xs">再生しながら透明度を調整し、合成動画として保存できます。</p>
+                </div>
+                <button id="backToStartBtn" class="ml-auto text-sm bg-white border border-green-300 px-3 py-1 rounded hover:bg-green-100 transition">
+                    最初からやり直す
+                </button>
+            </div>
+
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-200">
+                <div class="flex items-center gap-4 mb-4">
+                    <button id="playPauseBtn" class="bg-blue-100 hover:bg-blue-200 text-blue-700 p-3 rounded-full transition">
+                        <i id="playIcon" data-lucide="play" class="w-6 h-6"></i>
+                        <i id="pauseIcon" data-lucide="pause" class="w-6 h-6 hidden"></i>
+                    </button>
+                    <div class="flex-grow flex flex-col">
+                        <input type="range" id="seekSlider" min="0" max="100" value="0" class="w-full h-2 bg-gray-200 rounded-lg">
+                        <div class="flex justify-between text-xs text-gray-400 mt-1 font-mono">
+                            <span id="currentTimeText">00:00</span>
+                            <span id="durationText">00:00</span>
+                        </div>
+                    </div>
+                </div>
+
+                <hr class="border-gray-100 my-4">
+
+                <div class="flex flex-col gap-5">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                        <!-- 透明度 -->
+                        <div class="flex-1">
+                            <label class="flex justify-between text-sm font-bold text-gray-700 mb-2">
+                                <span class="flex items-center gap-1"><i data-lucide="sun" class="w-4 h-4 text-orange-500"></i> 元映像の濃さ</span>
+                                <span id="opacityValueText" class="text-blue-600 font-mono">100%</span>
+                            </label>
+                            <input type="range" id="opacitySlider" min="0" max="1" step="0.05" value="1" class="w-full h-3 bg-gray-200 rounded-lg">
+                        </div>
+                        
+                        <!-- 背景色 -->
+                        <div class="flex-1">
+                            <label class="flex justify-between text-sm font-bold text-gray-700 mb-2">
+                                <span class="flex items-center gap-1"><i data-lucide="palette" class="w-4 h-4 text-purple-500"></i> 背景色</span>
+                            </label>
+                            <div class="flex gap-3">
+                                <button class="bg-color-btn w-10 h-10 rounded-full border-4 border-blue-400 shadow-sm transition transform hover:scale-110" data-color="#ffffff" style="background-color: #ffffff;"></button>
+                                <button class="bg-color-btn w-10 h-10 rounded-full border-4 border-transparent shadow-sm transition transform hover:scale-110" data-color="#000000" style="background-color: #000000;"></button>
+                                <button class="bg-color-btn w-10 h-10 rounded-full border-4 border-transparent shadow-sm transition transform hover:scale-110" data-color="#10b981" style="background-color: #10b981;"></button>
+                                <button class="bg-color-btn w-10 h-10 rounded-full border-4 border-transparent shadow-sm transition transform hover:scale-110" data-color="#3b82f6" style="background-color: #3b82f6;"></button>
+                            </div>
+                        </div>
+
+                        <!-- 保存フレームレート -->
+                        <div class="flex-1">
+                            <label class="flex justify-between text-sm font-bold text-gray-700 mb-2">
+                                <span class="flex items-center gap-1"><i data-lucide="film" class="w-4 h-4 text-teal-500"></i> 保存fps</span>
+                            </label>
+                            <select id="exportFpsSelect" class="w-full border-gray-300 border rounded-md shadow-sm p-2 text-sm bg-gray-50">
+                                <option value="30">30 fps (標準)</option>
+                                <option value="60">60 fps (滑らか)</option>
+                                <option value="15">15 fps (容量節約)</option>
+                            </select>
+                        </div>
+                        
+                        <!-- トラッキングロック -->
+                        <div class="flex-1">
+                            <label class="flex justify-between text-sm font-bold text-gray-700 mb-2">
+                                <span class="flex items-center gap-1"><i data-lucide="lock" class="w-4 h-4 text-red-500"></i> 横切り防止</span>
+                            </label>
+                            <label class="inline-flex items-center cursor-pointer mt-2">
+                                <input type="checkbox" id="targetLockToggle" class="sr-only peer" checked>
+                                <div class="relative w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-red-300 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-500"></div>
+                                <span class="ms-2 text-sm font-bold text-gray-700" id="targetLockLabel">有効</span>
+                            </label>
+                        </div>
+                    </div>
+                    
+                    <button id="exportVideoBtn" class="bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-6 rounded-xl shadow-lg transition transform hover:scale-105 flex items-center gap-2 justify-center w-full md:w-auto md:self-end">
+                        <i data-lucide="download" class="w-5 h-5"></i>
+                        合成動画を作成・保存
+                    </button>
+                </div>
+            </div>
+        </div>
+
+    </main>
+
+    <script>
+        lucide.createIcons();
+
+        const sourceVideo = document.getElementById('sourceVideo');
+        const displayCanvas = document.getElementById('displayCanvas');
+        const canvasCtx = displayCanvas.getContext('2d');
+        const loadingOverlay = document.getElementById('loadingOverlay');
+        const loadingText = document.getElementById('loadingText');
+        const exportOverlay = document.getElementById('exportOverlay');
+        const canvasWrapper = document.getElementById('canvasWrapper');
+
+        const tabCamera = document.getElementById('tabCamera');
+        const tabFile = document.getElementById('tabFile');
+        const panelCamera = document.getElementById('panelCamera');
+        const panelFile = document.getElementById('panelFile');
+        const panelPreview = document.getElementById('panelPreview');
+        
+        const fpsSelect = document.getElementById('fpsSelect');
+        const zoomSlider = document.getElementById('zoomSlider');
+        const zoomValueText = document.getElementById('zoomValueText');
+        const switchCameraBtn = document.getElementById('switchCameraBtn');
+        const startCameraBtn = document.getElementById('startCameraBtn');
+        const startRecBtn = document.getElementById('startRecBtn');
+        const stopRecBtn = document.getElementById('stopRecBtn');
+        const recIndicator = document.getElementById('recIndicator');
+
+        const videoFileInput = document.getElementById('videoFileInput');
+
+        const playPauseBtn = document.getElementById('playPauseBtn');
+        const playIcon = document.getElementById('playIcon');
+        const pauseIcon = document.getElementById('pauseIcon');
+        const seekSlider = document.getElementById('seekSlider');
+        const currentTimeText = document.getElementById('currentTimeText');
+        const durationText = document.getElementById('durationText');
+        const opacitySlider = document.getElementById('opacitySlider');
+        const opacityValueText = document.getElementById('opacityValueText');
+        const exportFpsSelect = document.getElementById('exportFpsSelect');
+        const exportVideoBtn = document.getElementById('exportVideoBtn');
+        const backToStartBtn = document.getElementById('backToStartBtn');
+        
+        const saveModal = document.getElementById('saveModal');
+        const finalVideo = document.getElementById('finalVideo');
+        const shareBtn = document.getElementById('shareBtn');
+        const closeSaveModalBtn = document.getElementById('closeSaveModalBtn');
+        const bgColorBtns = document.querySelectorAll('.bg-color-btn');
+        const targetLockToggle = document.getElementById('targetLockToggle');
+        const targetLockLabel = document.getElementById('targetLockLabel');
+
+        let appState = 'IDLE'; 
+        let cameraStream = null;
+        let isFacingUser = false;
+        let isDetecting = false;
+        let animationId = null;
+        let lastVideoTime = -1;
+        let isProcessingPose = false;
+        
+        let rawVideoRecorder = null;
+        let recordedChunks = [];
+        let previewVideoUrl = null;
+        let videoOpacity = 1.0;
+        let isExporting = false;
+        let backgroundColor = '#ffffff';
+
+        let isTargetLocked = true;
+        let lastValidCenter = null;
+        let lostFramesCount = 0;
+        const MAX_LOST_FRAMES = 15; 
+        const DISTANCE_THRESHOLD = 0.15; 
+
+        // JavaScript側からも強制的にインライン再生・ミュート属性を付与
+        sourceVideo.playsInline = true;
+        sourceVideo.muted = true;
+        sourceVideo.defaultMuted = true;
+        sourceVideo.setAttribute('playsinline', '');
+        sourceVideo.setAttribute('webkit-playsinline', '');
+
+        const pose = new Pose({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`});
+        pose.setOptions({
+            modelComplexity: 1,
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        async function initPoseModel() {
+            try {
+                await pose.initialize();
+                loadingOverlay.classList.add('hidden');
+            } catch (error) {
+                console.error("AIモデル初期化エラー:", error);
+                loadingText.innerText = "エラー: 再読み込みしてください";
+            }
+        }
+        initPoseModel();
+        
+        function getCenterOfMass(landmarks) {
+            const points = [11, 12, 23, 24]; 
+            let x = 0, y = 0, count = 0;
+            for (let i of points) {
+                if (landmarks[i] && landmarks[i].visibility > 0.5) {
+                    x += landmarks[i].x;
+                    y += landmarks[i].y;
+                    count++;
+                }
+            }
+            if (count > 0) return { x: x / count, y: y / count };
+            return { x: landmarks[0].x, y: landmarks[0].y };
+        }
+
+        function getDistance(p1, p2) {
+            return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+        }
+
+        pose.onResults((results) => {
+            loadingOverlay.classList.add('hidden');
+
+            if (sourceVideo.videoWidth === 0) return;
+
+            if (displayCanvas.width !== sourceVideo.videoWidth) {
+                displayCanvas.width = sourceVideo.videoWidth;
+                displayCanvas.height = sourceVideo.videoHeight;
+            }
+
+            canvasCtx.save();
+            canvasCtx.fillStyle = backgroundColor;
+            canvasCtx.fillRect(0, 0, displayCanvas.width, displayCanvas.height);
+
+            if (appState === 'CAMERA' || appState === 'RECORDING') {
+                if (isFacingUser) {
+                    canvasCtx.translate(displayCanvas.width, 0);
+                    canvasCtx.scale(-1, 1);
+                }
+            }
+
+            canvasCtx.globalAlpha = videoOpacity;
+            canvasCtx.drawImage(results.image, 0, 0, displayCanvas.width, displayCanvas.height);
+            
+            canvasCtx.globalAlpha = 1.0;
+            if (results.poseLandmarks) {
+                let shouldDraw = true;
+
+                if (isTargetLocked) {
+                    const center = getCenterOfMass(results.poseLandmarks);
+                    if (lastValidCenter === null) {
+                        lastValidCenter = center;
+                        lostFramesCount = 0;
+                    } else {
+                        const dist = getDistance(lastValidCenter, center);
+                        if (dist > DISTANCE_THRESHOLD) {
+                            shouldDraw = false;
+                            lostFramesCount++;
+                            if (lostFramesCount > MAX_LOST_FRAMES) {
+                                lastValidCenter = center; 
+                                lostFramesCount = 0;
+                                shouldDraw = true;
+                            }
+                        } else {
+                            lastValidCenter = center;
+                            lostFramesCount = 0;
+                        }
+                    }
+                }
+
+                if (shouldDraw) {
+                    drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, {color: '#00FF00', lineWidth: 4});
+                    drawLandmarks(canvasCtx, results.poseLandmarks, {color: '#FF0000', lineWidth: 2, radius: 4});
+                }
+            } else {
+                if (isTargetLocked && lastValidCenter !== null) {
+                    lostFramesCount++;
+                    if (lostFramesCount > MAX_LOST_FRAMES) {
+                        lastValidCenter = null;
+                    }
+                }
+            }
+            canvasCtx.restore();
+        });
+
+        async function detectionLoop() {
+            if (!isDetecting) return;
+
+            if (sourceVideo.readyState >= 2 && sourceVideo.videoWidth > 0 && sourceVideo.currentTime !== lastVideoTime && !isProcessingPose) {
+                lastVideoTime = sourceVideo.currentTime;
+                isProcessingPose = true;
+                try {
+                    await pose.send({image: sourceVideo});
+                } catch (error) {
+                    console.error("Pose detection error:", error);
+                } finally {
+                    isProcessingPose = false;
+                }
+            }
+            
+            if (isDetecting) {
+                animationId = requestAnimationFrame(detectionLoop);
+            }
+        }
+
+        function switchTab(mode) {
+            stopAll();
+            if (mode === 'camera') {
+                tabCamera.className = "flex-1 py-2 font-bold rounded-md bg-white text-blue-600 shadow-sm transition";
+                tabFile.className = "flex-1 py-2 font-bold rounded-md text-gray-500 hover:text-gray-700 transition";
+                panelCamera.classList.remove('hidden');
+                panelFile.classList.add('hidden');
+            } else {
+                tabFile.className = "flex-1 py-2 font-bold rounded-md bg-white text-blue-600 shadow-sm transition";
+                tabCamera.className = "flex-1 py-2 font-bold rounded-md text-gray-500 hover:text-gray-700 transition";
+                panelFile.classList.remove('hidden');
+                panelCamera.classList.add('hidden');
+            }
+        }
+        tabCamera.addEventListener('click', () => switchTab('camera'));
+        tabFile.addEventListener('click', () => switchTab('file'));
+
+        zoomSlider.addEventListener('input', (e) => {
+            const val = e.target.value;
+            zoomValueText.innerText = `${val}x`;
+            displayCanvas.style.transform = `scale(${val})`;
+        });
+
+        async function startCamera() {
+            stopAll();
+            loadingOverlay.classList.remove('hidden');
+            loadingText.innerText = "カメラを起動中...";
+
+            try {
+                const fps = parseInt(fpsSelect.value, 10);
+                const constraints = {
+                    video: {
+                        facingMode: isFacingUser ? "user" : "environment",
+                        width: { ideal: 640 },
+                        height: { ideal: 480 },
+                        frameRate: { ideal: fps }
+                    },
+                    audio: false
+                };
+
+                cameraStream = await navigator.mediaDevices.getUserMedia(constraints);
+                sourceVideo.srcObject = cameraStream;
+                
+                sourceVideo.onloadedmetadata = async () => {
+                    await sourceVideo.play();
+                    appState = 'CAMERA';
+                    isDetecting = true;
+                    startCameraBtn.classList.add('hidden');
+                    startRecBtn.classList.remove('hidden');
+                    detectionLoop();
+                };
+            } catch (err) {
+                console.error("Camera access error:", err);
+                alert("カメラにアクセスできませんでした。権限を確認してください。");
+                loadingOverlay.classList.add('hidden');
+            }
+        }
+
+        switchCameraBtn.addEventListener('click', () => {
+            isFacingUser = !isFacingUser;
+            if (appState === 'CAMERA') startCamera();
+        });
+
+        startCameraBtn.addEventListener('click', startCamera);
+
+        startRecBtn.addEventListener('click', () => {
+            recordedChunks = [];
+            
+            let mimeType = '';
+            if (MediaRecorder.isTypeSupported('video/mp4')) mimeType = 'video/mp4';
+            else if (MediaRecorder.isTypeSupported('video/webm;codecs=vp9')) mimeType = 'video/webm;codecs=vp9';
+            else mimeType = 'video/webm';
+
+            rawVideoRecorder = new MediaRecorder(cameraStream, mimeType ? {mimeType} : undefined);
+            
+            rawVideoRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+            rawVideoRecorder.onstop = () => {
+                const blob = new Blob(recordedChunks, { type: rawVideoRecorder.mimeType || 'video/mp4' });
+                previewVideoUrl = URL.createObjectURL(blob);
+                setupPreviewMode();
+            };
+
+            rawVideoRecorder.start(100);
+            appState = 'RECORDING';
+            startRecBtn.classList.add('hidden');
+            stopRecBtn.classList.remove('hidden');
+            recIndicator.classList.remove('hidden');
+        });
+
+        stopRecBtn.addEventListener('click', () => {
+            if (rawVideoRecorder && rawVideoRecorder.state !== 'inactive') {
+                rawVideoRecorder.stop();
+            }
+            recIndicator.classList.add('hidden');
+            stopRecBtn.classList.add('hidden');
+            startCameraBtn.classList.remove('hidden');
+            
+            if (cameraStream) {
+                cameraStream.getTracks().forEach(t => t.stop());
+                cameraStream = null;
+            }
+        });
+
+        videoFileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            stopAll();
+            previewVideoUrl = URL.createObjectURL(file);
+            setupPreviewMode();
+        });
+
+        function setupPreviewMode() {
+            appState = 'PREVIEW';
+            isDetecting = false; 
+            
+            panelCamera.classList.add('hidden');
+            panelFile.classList.add('hidden');
+            panelPreview.classList.remove('hidden');
+            
+            sourceVideo.srcObject = null;
+            
+            // 念のため再設定
+            sourceVideo.muted = true;
+            sourceVideo.playsInline = true;
+            
+            sourceVideo.src = previewVideoUrl;
+            sourceVideo.load();
+            
+            sourceVideo.onloadedmetadata = () => {
+                durationText.innerText = formatTime(sourceVideo.duration);
+                seekSlider.max = sourceVideo.duration;
+                sourceVideo.currentTime = 0;
+                setTimeout(() => {
+                    isDetecting = true;
+                    detectionLoop();
+                    setTimeout(() => isDetecting = false, 500); 
+                }, 100);
+            };
+        }
+
+        // iOSのブロックを避けるため、クリックイベント内で即座に play() を実行する
+        playPauseBtn.addEventListener('click', () => {
+            if (sourceVideo.paused) {
+                sourceVideo.play().catch(e => console.error("再生エラー:", e));
+                playIcon.classList.add('hidden');
+                pauseIcon.classList.remove('hidden');
+                isDetecting = true;
+                detectionLoop();
+            } else {
+                sourceVideo.pause();
+                playIcon.classList.remove('hidden');
+                pauseIcon.classList.add('hidden');
+                isDetecting = false;
+            }
+        });
+        
+        sourceVideo.addEventListener('ended', () => {
+            playIcon.classList.remove('hidden');
+            pauseIcon.classList.add('hidden');
+            isDetecting = false;
+            lastValidCenter = null; 
+        });
+
+        sourceVideo.addEventListener('timeupdate', () => {
+            if(!isExporting) {
+                seekSlider.value = sourceVideo.currentTime;
+                currentTimeText.innerText = formatTime(sourceVideo.currentTime);
+            } else {
+                if (sourceVideo.duration) {
+                    const progress = Math.min(100, Math.round((sourceVideo.currentTime / sourceVideo.duration) * 100));
+                    document.getElementById('exportProgressText').innerText = `${progress}%`;
+                }
+            }
+        });
+
+        seekSlider.addEventListener('input', (e) => {
+            sourceVideo.currentTime = e.target.value;
+            lastValidCenter = null; 
+            if (sourceVideo.paused) {
+                isDetecting = true;
+                detectionLoop();
+                setTimeout(() => isDetecting = false, 100);
+            }
+        });
+
+        opacitySlider.addEventListener('input', (e) => {
+            videoOpacity = parseFloat(e.target.value);
+            opacityValueText.innerText = Math.round(videoOpacity * 100) + '%';
+            if (sourceVideo.paused) {
+                isDetecting = true;
+                detectionLoop();
+                setTimeout(() => isDetecting = false, 50);
+            }
+        });
+
+        bgColorBtns.forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                bgColorBtns.forEach(b => b.classList.replace('border-blue-400', 'border-transparent'));
+                e.target.classList.replace('border-transparent', 'border-blue-400');
+                
+                backgroundColor = e.target.getAttribute('data-color');
+                canvasWrapper.style.backgroundColor = backgroundColor;
+                displayCanvas.style.backgroundColor = backgroundColor;
+                
+                if (sourceVideo.paused && !isExporting) {
+                    isDetecting = true;
+                    detectionLoop();
+                    setTimeout(() => isDetecting = false, 50);
+                }
+            });
+        });
+
+        targetLockToggle.addEventListener('change', (e) => {
+            isTargetLocked = e.target.checked;
+            targetLockLabel.innerText = isTargetLocked ? "有効" : "無効";
+            lastValidCenter = null;
+            lostFramesCount = 0;
+            if (sourceVideo.paused && !isExporting) {
+                isDetecting = true;
+                detectionLoop();
+                setTimeout(() => isDetecting = false, 50);
+            }
+        });
+
+        closeSaveModalBtn.addEventListener('click', () => {
+            saveModal.classList.add('hidden');
+            finalVideo.pause();
+        });
+
+        function formatTime(seconds) {
+            if (isNaN(seconds)) return "00:00";
+            const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+            const s = Math.floor(seconds % 60).toString().padStart(2, '0');
+            return `${m}:${s}`;
+        }
+
+        // 保存ボタン押下時も、クリックイベントから即座にplay()を発火させてフルスクリーンを防止
+        exportVideoBtn.addEventListener('click', () => {
+            sourceVideo.currentTime = 0;
+            sourceVideo.play().catch(e => {
+                console.error("エクスポート再生エラー:", e);
+                alert("ブラウザの制限により自動再生がブロックされました。一度プレビューの再生ボタン(▶)を押してから、再度保存をお試しください。");
+                return;
+            });
+
+            isExporting = true;
+            exportOverlay.classList.remove('hidden');
+            document.getElementById('exportProgressText').innerText = '0%';
+            lastValidCenter = null; 
+            
+            const exportFps = parseInt(exportFpsSelect.value, 10);
+            const canvasStream = displayCanvas.captureStream(exportFps);
+            
+            let mimeType = '';
+            if (MediaRecorder.isTypeSupported('video/mp4')) mimeType = 'video/mp4';
+            else if (MediaRecorder.isTypeSupported('video/webm;codecs=vp9')) mimeType = 'video/webm;codecs=vp9';
+            else mimeType = 'video/webm';
+
+            const exportRecorder = new MediaRecorder(canvasStream, mimeType ? { mimeType } : undefined);
+            const exportChunks = [];
+            
+            exportRecorder.ondataavailable = e => { if (e.data.size > 0) exportChunks.push(e.data); };
+            
+            exportRecorder.onstop = () => {
+                const finalMimeType = exportRecorder.mimeType || 'video/mp4';
+                const blob = new Blob(exportChunks, { type: finalMimeType });
+                const url = URL.createObjectURL(blob);
+                
+                exportOverlay.classList.add('hidden');
+                isExporting = false;
+                sourceVideo.onended = null;
+                
+                // 再生アイコンを元に戻す
+                playIcon.classList.remove('hidden');
+                pauseIcon.classList.add('hidden');
+                isDetecting = false;
+                
+                finalVideo.src = url;
+                saveModal.classList.remove('hidden');
+                lucide.createIcons(); 
+                
+                shareBtn.onclick = async () => {
+                    const ext = finalMimeType.includes('mp4') ? 'mp4' : 'webm';
+                    const filename = `form-analyzed-${new Date().getTime()}.${ext}`;
+                    const file = new File([blob], filename, { type: finalMimeType });
+                    
+                    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+                        try {
+                            await navigator.share({
+                                files: [file],
+                                title: 'フォーム解析動画',
+                            });
+                        } catch (err) {
+                            console.log('共有がキャンセルされました', err);
+                        }
+                    } else {
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = filename;
+                        a.click();
+                    }
+                };
+            };
+
+            exportRecorder.start();
+            isDetecting = true;
+            detectionLoop();
+
+            sourceVideo.onended = () => {
+                if (exportRecorder.state !== 'inactive') {
+                    exportRecorder.stop();
+                }
+            };
+        });
+
+        function stopAll() {
+            isDetecting = false;
+            if (cameraStream) {
+                cameraStream.getTracks().forEach(t => t.stop());
+                cameraStream = null;
+            }
+            if (rawVideoRecorder && rawVideoRecorder.state !== 'inactive') {
+                rawVideoRecorder.stop();
+            }
+            sourceVideo.pause();
+            sourceVideo.srcObject = null;
+            sourceVideo.src = "";
+            canvasCtx.clearRect(0, 0, displayCanvas.width, displayCanvas.height);
+            
+            startCameraBtn.classList.remove('hidden');
+            startRecBtn.classList.add('hidden');
+            stopRecBtn.classList.add('hidden');
+            recIndicator.classList.add('hidden');
+            panelPreview.classList.add('hidden');
+            playIcon.classList.remove('hidden');
+            pauseIcon.classList.add('hidden');
+            displayCanvas.style.transform = 'scale(1)';
+            zoomSlider.value = 1;
+            zoomValueText.innerText = '1.0x';
+            
+            appState = 'IDLE';
+        }
+
+        backToStartBtn.addEventListener('click', () => {
+            stopAll();
+            switchTab('camera');
+        });
+
+    </script>
+</body>
+</html>
+
+
